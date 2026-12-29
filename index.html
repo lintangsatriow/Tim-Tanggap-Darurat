@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Hihuuu Games</title>
+<style>
+body{margin:0;background:#1e1b4b;color:#fff;font-family:Trebuchet MS,sans-serif;text-align:center}
+input,.btn{font:inherit;font-size:1.2rem;padding:12px;border:0;border-radius:12px;margin:5px;max-width:90%}
+.btn{background:#fde047;color:#1e1b4b;font-weight:bold}
+#chars button{font-size:2rem;margin:4px;background:#312e81;border:3px solid transparent;border-radius:12px}
+#chars button.on{border-color:#fde047}
+#pad{width:240px;height:240px;margin:20px auto;border-radius:50%;background:#312e81;position:relative;touch-action:none}
+#knob{position:absolute;left:75px;top:75px;width:90px;height:90px;border-radius:50%;background:#fde047;pointer-events:none}
+canvas{position:fixed;inset:0}
+aside{position:fixed;right:16px;top:16px;width:220px;background:#1e1b4bd9;border-radius:24px;padding:10px}
+#hud{position:fixed;left:16px;top:16px;font-size:1.4rem;text-align:left;white-space:pre-line;text-shadow:0 2px 4px #000}
+#big{position:fixed;inset:0;display:grid;place-content:center;font-size:4rem;font-weight:bold;white-space:pre-line;pointer-events:none;text-shadow:0 4px 12px #000}
+#qr{display:inline-block;background:#fff;padding:8px}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="join" hidden><h1>Hihuuu Games</h1>
+  <input id="name" maxlength="14" placeholder="Nama panggilan"><div id="chars"></div>
+  <button class="btn" id="go">Gabung</button></div>
+<div id="play" hidden><h2 id="info"></h2><div id="pad"><div id="knob"></div></div></div>
+<div id="board" hidden>
+  <canvas id="c"></canvas><div id="hud"></div><div id="big"></div>
+  <aside><h2>Hihuuu Games</h2><div id="qr"></div><h3 id="count"></h3>
+    <input id="pin" type="password" placeholder="PIN" style="width:120px"><br>
+    <button class="btn" id="start">Mulai</button><button class="btn" id="reset">Reset</button></aside>
+</div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+firebase.initializeApp({
+  apiKey: "AIzaSyDenpifIUNtwVaVjmNQ7HUzzdjmu49-skA",
+  authDomain: "syspex-games.firebaseapp.com",
+  databaseURL: "https://syspex-games-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "syspex-games",
+  appId: "1:474143719703:web:1996e170a52f051f267752"
+});
+const PIN = "1234", DURASI = 120000;
+const db = firebase.database(), room = db.ref('room');
+const $ = id => document.getElementById(id);
+const CHARS = ['🦆','🐱','🐵','🐎','🐸','🐼','🐇','🐧','🦄','🐢','🐙','🤖'];
+let offset = 0, state = null;
+db.ref('.info/serverTimeOffset').on('value', s => offset = s.val() || 0);
+room.child('state').on('value', s => state = s.val());
+const now = () => Date.now() + offset;
+const phase = () => !state ? 'lobby' : now() < state.startAt ? 'siap' : now() < state.startAt + DURASI ? 'main' : 'selesai';
+const sisa = () => Math.ceil((state.startAt + (phase() === 'siap' ? 0 : DURASI) - now()) / 1000);
+
+new URLSearchParams(location.search).get('view') === 'board' ? board() : player();
+
+function player() {
+  $('join').hidden = false;
+  let id = sessionStorage.getItem('id'), char = CHARS[0], joined = false, score = '';
+  if (!id) { id = room.push().key; sessionStorage.setItem('id', id); }
+  const me = room.child('players/' + id), input = room.child('input/' + id);
+  CHARS.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.textContent = c; if (!i) b.className = 'on';
+    b.onclick = () => { char = c; [...$('chars').children].forEach(x => x.className = x === b ? 'on' : ''); };
+    $('chars').append(b);
+  });
+  $('go').onclick = () => {
+    const name = $('name').value.trim();
+    if (name) me.set({ name, char }).catch(e => alert('Gagal gabung: ' + e.message));
+  };
+  me.on('value', s => { joined = s.exists(); $('join').hidden = joined; $('play').hidden = !joined; if (joined) char = s.val().char; });
+  room.child('score/' + id).on('value', s => score = s.val() || '');
+
+  let x = 0, y = 0, last = '';
+  const pad = $('pad');
+  const move = e => {
+    const r = pad.getBoundingClientRect();
+    x = (e.clientX - r.left - 120) / 90; y = (e.clientY - r.top - 120) / 90;
+    const d = Math.hypot(x, y); if (d > 1) { x /= d; y /= d; }
+    knob();
+  };
+  const knob = () => $('knob').style.transform = `translate(${x * 75}px,${y * 75}px)`;
+  pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); move(e); };
+  pad.onpointermove = e => { if (pad.hasPointerCapture(e.pointerId)) move(e); };
+  pad.onpointerup = pad.onpointercancel = () => { x = y = 0; knob(); };
+
+  setInterval(() => {
+    if (!joined) return;
+    const p = phase();
+    $('info').textContent = char + ' ' + (score || 'Menunggu...') + (p === 'siap' || p === 'main' ? ' | ' + sisa() : '');
+    const v = { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 }, k = v.x + ',' + v.y;
+    if (k !== last) { last = k; input.set(v); }
+  }, 100);
+}
+
+function board() {
+  $('board').hidden = false;
+  new QRCode($('qr'), { text: location.origin + location.pathname, width: 200, height: 200 });
+  const R = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
+  const scene = new THREE.Scene(); scene.background = new THREE.Color('#1e293b');
+  const cam = new THREE.PerspectiveCamera(45, 1, .1, 200);
+  cam.position.set(2, 23, 19); cam.lookAt(2, 0, 0);
+  const resize = () => { R.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.fov = Math.max(45, 75 / cam.aspect); cam.updateProjectionMatrix(); };
+  onresize = resize; resize();
+  scene.add(new THREE.HemisphereLight('#ffffff', '#64748b', 1));
+  const mesh = (geo, color, x = 0, y = 0, z = 0, parent = scene) => {
+    const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color }));
+    m.position.set(x, y, z); parent.add(m); return m;
+  };
+  const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+  const cyl = (a, b, h) => new THREE.CylinderGeometry(a, b, h, 10);
+  const label = text => {
+    const c = document.createElement('canvas'); c.width = 384; c.height = 96;
+    const g = c.getContext('2d');
+    g.font = 'bold 40px Trebuchet MS'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 8; g.strokeStyle = '#000'; g.strokeText(text, 192, 48); g.fillStyle = '#fff'; g.fillText(text, 192, 48);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+    s.scale.set(3.6, .9, 1); return s;
+  };
+  const pos = (o, x, y, h = 0) => o.position.set((x - 640) / 50, h, (y - 360) / 50);
+  const station = (x, y, color, text) => {
+    const o = new THREE.Group(); mesh(box(2.2, .2, 2.2), color, 0, 0, 0, o);
+    const l = label(text); l.position.y = 2; o.add(l); pos(o, x, y, .1); scene.add(o); return o;
+  };
+  mesh(box(26.4, .4, 14.8), '#cbd5e1', 0, -.3, 0);
+  for (const x of [-6, 0, 6]) mesh(box(.25, 1, 5), '#94a3b8', x, .4, -1);
+  const APAR = [{ n: 'Air', c: '#2563eb', x: 420 }, { n: 'Foam', c: '#f5f5dc', x: 640 }, { n: 'CO2', c: '#111827', x: 860 }];
+  APAR.forEach(a => { const o = station(a.x, 80, a.c, 'APAR ' + a.n); mesh(cyl(.3, .3, 1.1), '#dc2626', 0, .7, 0, o); });
+  const TIM = [{ n: 'Tim Merah', c: '#ef4444', x: 80 }, { n: 'Tim Biru', c: '#2563eb', x: 1200 }];
+  TIM.forEach(t => station(t.x, 360, t.c, '🔔 Alarm'));
+  station(640, 660, '#16a34a', 'Titik Kumpul');
+  const KELAS = [
+    { n: 'A: Kertas & kayu', ok: ['Air', 'Foam'] },
+    { n: 'B: Bensin & solvent', ok: ['Foam', 'CO2'] },
+    { n: 'C: Panel listrik', ok: ['CO2'] }];
+  let players = {}, input = {}, fires = [], skor = [0, 0], alarm = [0, 0], note = ['', ''], round = 0, t0 = performance.now();
+  const P = {};
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const newFire = i => {
+    const k = KELAS[Math.floor(Math.random() * 3)], o = new THREE.Group();
+    const flames = new THREE.Group(); o.add(flames);
+    mesh(new THREE.ConeGeometry(.7, 1.8, 8), '#f97316', 0, .9, 0, flames);
+    mesh(new THREE.ConeGeometry(.4, 1.2, 8), '#fde047', 0, .7, .4, flames);
+    const l = label(k.n); l.position.y = 3; o.add(l);
+    const f = { o, flames, k, age: 0, big: false, evac: [false, false], x: rnd(...(i ? [700, 1050] : [230, 580])), y: rnd(220, 520) };
+    pos(o, f.x, f.y); scene.add(o); return f;
+  };
+  const replace = i => { scene.remove(fires[i].o); fires[i] = newFire(i); };
+  const make = (id, p) => {
+    const n = Object.values(P).filter(a => a.team === 0).length, team = n <= Object.keys(P).length - n ? 0 : 1;
+    const o = new THREE.Group();
+    mesh(cyl(.3, .36, .9), TIM[team].c, 0, .65, 0, o);
+    mesh(new THREE.SphereGeometry(.4, 12, 10), '#f2b98a', 0, 1.45, 0, o);
+    const tag = label(p.char + ' ' + p.name); tag.position.y = 2.3; o.add(tag);
+    const load = mesh(cyl(.22, .22, .8), '#dc2626', .55, .9, 0, o); load.visible = false;
+    scene.add(o);
+    return { o, load, team, x: team ? rnd(1000, 1150) : rnd(130, 280), y: rnd(150, 600), apar: null, text: '' };
+  };
+  room.child('players').on('value', s => {
+    players = s.val() || {};
+    for (const id in P) if (!players[id]) { scene.remove(P[id].o); delete P[id]; }
+    for (const id in players) P[id] ||= make(id, players[id]);
+    $('count').textContent = Object.keys(players).length + ' peserta';
+  });
+  room.child('input').on('value', s => input = s.val() || {});
+  const clear = () => {
+    fires.forEach(f => scene.remove(f.o)); fires = []; skor = [0, 0]; alarm = [0, 0]; note = ['', ''];
+    Object.values(P).forEach(a => a.apar = null);
+  };
+  const ok = () => $('pin').value === PIN || (alert('PIN salah'), false);
+  $('start').onclick = () => ok() && room.child('state').set({ startAt: now() + 5000 });
+  $('reset').onclick = () => { if (ok()) { room.remove(); clear(); } };
+  const near = (a, x, y, r = 70) => Math.hypot(a.x - x, a.y - y) < r;
+
+  function frame(t) {
+    const dt = Math.min((t - t0) / 1000, .05); t0 = t;
+    const p = phase(), ids = Object.keys(P);
+    if (state && state.startAt !== round && p !== 'lobby') { round = state.startAt; clear(); fires = [newFire(0), newFire(1)]; }
+    for (const id of ids) {
+      const a = P[id], d = input[id] || { x: 0, y: 0 }, k = a.team;
+      if (p !== 'siap') { a.x += d.x * 250 * dt; a.y += d.y * 250 * dt; }
+      a.x = Math.max(30, Math.min(1250, a.x)); a.y = Math.max(30, Math.min(690, a.y));
+      if (p === 'main') {
+        if (!a.apar) {
+          a.apar = APAR.find(x => near(a, x.x, 80)) || null;
+          if (near(a, TIM[k].x, 360)) alarm[k] = t + 15000;
+        }
+        fires.forEach((f, i) => {
+          if (f.big || !a.apar || !near(a, f.x, f.y)) return;
+          if (alarm[k] < t) { note[k] = 'Bunyikan alarm dulu!'; return; }
+          if (f.k.ok.includes(a.apar.n)) { skor[k] += 10; note[k] = 'Api padam! +10'; replace(i); }
+          else { skor[k] -= 5; note[k] = a.apar.n + ' salah untuk kelas ' + f.k.n[0] + '! -5'; f.age += 7; }
+          a.apar = null;
+        });
+      }
+      a.load.visible = !!a.apar;
+      if (a.apar) a.load.material.color.set(a.apar.c);
+      pos(a.o, a.x, a.y, d.x || d.y ? Math.abs(Math.sin(t / 90)) * .3 : 0);
+      const text = TIM[k].n + (a.apar ? ': bawa APAR ' + a.apar.n : ': ambil APAR atau tekan alarm') + (note[k] ? ' | ' + note[k] : '');
+      if (a.text !== text) { a.text = text; room.child('score/' + id).set(text); }
+    }
+    if (p === 'main') fires.forEach((f, i) => {
+      f.age += dt;
+      if (f.age > 20) {
+        f.big = true;
+        [0, 1].forEach(k => {
+          if (!f.evac[k] && ids.filter(id => P[id].team === k && near(P[id], 640, 660, 130)).length >= 2) {
+            f.evac[k] = true; skor[k] += 5; note[k] = 'Evakuasi berhasil! +5';
+          }
+        });
+        if (f.age > 30) replace(i);
+      }
+    });
+    fires.forEach(f => { f.o.visible = p === 'main'; f.flames.scale.setScalar((f.big ? 2 : 1 + f.age / 40) * (1 + Math.sin(t / 80) * .08)); });
+    const nilai = TIM.map((x, k) => x.n + ': ' + skor[k] + (alarm[k] > t ? ' 🔔' : '') + '  ' + note[k]).join('\n');
+    const besar = fires.some(f => f.big) ? '\n⚠️ API BESAR! Minimal 2 orang ke Titik Kumpul' : '';
+    $('hud').textContent = p === 'main' ? '⏱ ' + sisa() + '\n' + nilai + besar : p === 'lobby' ? 'Scan QR, lalu gerakkan karaktermu!' : '';
+    const hasil = skor[0] === skor[1] ? 'Seri!' : TIM[skor[0] > skor[1] ? 0 : 1].n + ' menang!';
+    $('big').textContent = p === 'siap' ? sisa() : p === 'selesai' ? '🏆 ' + hasil + '\n' + skor.join(' : ') + '\nIngat TATS:\nTarik, Arahkan, Tekan, Sapukan' : '';
+    R.render(scene, cam);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+</body></html>
